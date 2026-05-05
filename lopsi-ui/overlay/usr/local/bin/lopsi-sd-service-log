@@ -1,0 +1,21 @@
+#!/bin/sh
+# Append: LOG Started SYSTEMD service: <name> after: <s>s (from /proc/uptime)
+set -e
+SVC=${1:-unknown}
+STATE_DIR=/run/lopsi
+STATE=$STATE_DIR/bootlog.path
+UP=$(awk -F. '{ print $1 }' /proc/uptime 2>/dev/null || echo 0)
+MSG="LOG Started SYSTEMD service: $SVC after: ${UP}s from boot"
+mkdir -p "$STATE_DIR" /debug/logs/bootlogs
+if [ ! -f "$STATE" ] || [ ! -f "$(cat "$STATE" 2>/dev/null)" ]; then
+	/usr/local/bin/lopsi-boot-logger init
+fi
+if [ ! -f "$STATE" ]; then
+	exit 0
+fi
+LOG=$(cat "$STATE")
+if [ ! -f "$LOG" ]; then
+	exit 0
+fi
+printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$MSG" >>"$LOG"
+exit 0

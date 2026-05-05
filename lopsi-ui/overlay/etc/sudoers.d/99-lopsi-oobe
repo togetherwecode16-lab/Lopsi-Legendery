@@ -1,0 +1,14 @@
+# Allow lopsi to run first-boot setup (visudo -c in customize-chroot)
+# When sudo enables requiretty, the desktop runs setup via `script(1)` to obtain a PTY.
+Defaults!/usr/local/sbin/lopsi-apply-oobe secure_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Cmnd_Alias LOPSI_OOBE_APPLY = \
+    /usr/local/sbin/lopsi-apply-oobe, \
+    /usr/local/sbin/lopsi-apply-oobe --reset-marker, \
+    /usr/local/sbin/lopsi-apply-oobe step1 /tmp/lopsi-oobe-step1, \
+    /usr/local/sbin/lopsi-apply-oobe step2 /tmp/lopsi-oobe-step2, \
+    /usr/local/sbin/lopsi-apply-oobe step3 /tmp/lopsi-oobe-step3
+Cmnd_Alias LOPSI_ADMIN = \
+    /usr/local/bin/lopsi admin *, \
+    /usr/local/bin/lopsi admin
+lopsi ALL=(root) NOPASSWD: LOPSI_OOBE_APPLY
+lopsi ALL=(root) NOPASSWD: LOPSI_ADMIN

@@ -1,0 +1,165 @@
+#!/bin/sh
+set -eu
+
+PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+REL_FILE="/etc/lopsi-release"
+
+load_release() {
+	NAME="Lopsi Legendery 1"
+	MAJOR_VERSION="1"
+	MINOR_VERSION="0"
+	VERSION_ID="${MAJOR_VERSION}.${MINOR_VERSION}"
+	PRETTY_NAME="Lopsi Legendery OS ${MAJOR_VERSION}"
+	if [ -f "$REL_FILE" ]; then
+		# shellcheck disable=SC1090
+		. "$REL_FILE"
+	fi
+}
+
+is_root() {
+	[ "$(id -u)" -eq 0 ]
+}
+
+print_help() {
+	load_release
+	cat <<EOF
+$PRETTY_NAME
+
+Available commands:
+  lopsi help
+      Show this help.
+  lopsi usage <command>
+      Show usage and permission level for one command.
+  lopsi info
+      Show OS/system information (version, uptime, usable RAM).
+  lopsi admin <subcommand> [args...]
+      Run admin-only commands (root required; via sudo NOPASSWD when allowed).
+
+Permission model:
+  user  -> help, usage, info
+  admin -> admin (all subcommands)
+EOF
+}
+
+print_usage() {
+	cmd="${1:-}"
+	case "$cmd" in
+	help)
+		echo "usage: lopsi help"
+		echo "permission: user"
+		;;
+	usage)
+		echo "usage: lopsi usage <command>"
+		echo "permission: user"
+		;;
+	info)
+		echo "usage: lopsi info"
+		echo "permission: user"
+		;;
+	admin)
+		echo "usage: lopsi admin <subcommand> [args...]"
+		echo "permission: admin"
+		echo "current admin subcommands:"
+		echo "  status       Show identity and root state"
+		echo "  shell        Start a root login shell"
+		;;
+	*)
+		echo "unknown command: ${cmd:-<empty>}" >&2
+		echo "run: lopsi help" >&2
+		exit 2
+		;;
+	esac
+}
+
+human_uptime() {
+	if command -v uptime >/dev/null 2>&1; then
+		up="$(uptime -p 2>/dev/null || true)"
+		if [ -n "$up" ]; then
+			echo "$up"
+			return 0
+		fi
+	fi
+	if [ -r /proc/uptime ]; then
+		secs="$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)"
+		d=$((secs / 86400))
+		h=$(( (secs % 86400) / 3600 ))
+		m=$(( (secs % 3600) / 60 ))
+		printf "up %dd %dh %dm\n" "$d" "$h" "$m"
+		return 0
+	fi
+	echo "unknown"
+}
+
+usable_ram_mib() {
+	if [ -r /proc/meminfo ]; then
+		awk '/MemAvailable:/ { printf "%.0f MiB\n", $2/1024; found=1; exit } END { if (!found) print "unknown" }' /proc/meminfo
+	else
+		echo "unknown"
+	fi
+}
+
+show_info() {
+	load_release
+	echo "OS: $PRETTY_NAME"
+	echo "Version: ${VERSION_ID}"
+	echo "Uptime: $(human_uptime)"
+	echo "Usable RAM: $(usable_ram_mib)"
+}
+
+run_admin_subcommand() {
+	sub="${1:-}"
+	shift || true
+	case "$sub" in
+	status)
+		echo "user: $(id -un)"
+		echo "uid: $(id -u)"
+		echo "root: yes"
+		;;
+	shell)
+		exec /bin/sh -l
+		;;
+	*)
+		echo "unknown admin subcommand: ${sub:-<empty>}" >&2
+		echo "run: lopsi usage admin" >&2
+		exit 2
+		;;
+	esac
+}
+
+run_admin() {
+	if is_root; then
+		run_admin_subcommand "$@"
+		return 0
+	fi
+	if command -v sudo >/dev/null 2>&1; then
+		exec sudo -n /usr/local/bin/lopsi admin "$@"
+	fi
+	echo "admin command requires root privileges." >&2
+	exit 1
+}
+
+main() {
+	cmd="${1:-help}"
+	shift || true
+	case "$cmd" in
+	help|-h|--help)
+		print_help
+		;;
+	usage)
+		print_usage "${1:-}"
+		;;
+	info)
+		show_info
+		;;
+	admin)
+		run_admin "$@"
+		;;
+	*)
+		echo "unknown command: $cmd" >&2
+		echo "run: lopsi help" >&2
+		exit 2
+		;;
+	esac
+}
+
+main "$@"

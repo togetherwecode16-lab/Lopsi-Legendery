@@ -1,0 +1,12 @@
+[Unit]
+Description=Lopsi terminal backend (per-session stream for desktop terminals)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/lib/lopsi/lopsi-terminal-backend.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

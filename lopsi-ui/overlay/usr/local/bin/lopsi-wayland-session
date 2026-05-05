@@ -1,0 +1,36 @@
+#!/bin/sh
+# tty1 entry: Wayland compositor (cage) + XWayland → our Tk UI runs unchanged on DISPLAY.
+# Fallback: LOPSI_SESSION=x11 in ~/.profile env or use startx manually.
+set -eu
+export PATH="/usr/local/bin:/usr/bin:/bin"
+
+_UID="$(id -u)"
+if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -w "${XDG_RUNTIME_DIR}" ] 2>/dev/null; then
+	if [ -d "/run/user/${_UID}" ] && [ -w "/run/user/${_UID}" ]; then
+		export XDG_RUNTIME_DIR="/run/user/${_UID}"
+	else
+		export XDG_RUNTIME_DIR="/tmp/lopsi-runtime-${_UID}"
+		mkdir -p "$XDG_RUNTIME_DIR"
+		chmod 700 "$XDG_RUNTIME_DIR"
+	fi
+fi
+
+# Console autologin is often not a logind graphical session → logind denies DRM activation.
+# seatd exposes /run/seatd.sock; libseat picks it when this is set (see: seatd package, enabled in customize-chroot).
+export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-seatd}"
+
+# virtio / QEMU: reduce blank KMS / cursor issues with wlroots (cage)
+export WLR_RENDERER_ALLOW_SOFTWARE="${WLR_RENDERER_ALLOW_SOFTWARE:-1}"
+export WLR_NO_HARDWARE_CURSORS="${WLR_NO_HARDWARE_CURSORS:-1}"
+
+if ! command -v dbus-run-session >/dev/null 2>&1; then
+	echo "lopsi-wayland-session: install dbus; or run: LOPSI_SESSION=x11" >&2
+	exit 1
+fi
+if ! command -v cage >/dev/null 2>&1; then
+	echo "lopsi-wayland-session: install cage; or run: LOPSI_SESSION=x11" >&2
+	exit 1
+fi
+
+# Single-client compositor; Tk uses X11 via XWayland (same Python UI as before).
+exec dbus-run-session cage -- /usr/local/bin/lopsi-session

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Tk desktop: run under Xorg+startx OR under Wayland cage + XWayland (same Python UI).
+export PATH="/usr/local/bin:/usr/bin:/bin"
+mkdir -p /debug/logs/session 2>/dev/null || true
+[ -n "${HOME:-}" ] && [ -f "$HOME/.xsession-errors" ] && \
+	cp -f "$HOME/.xsession-errors" /debug/logs/session/xsession-errors-latest.log 2>/dev/null || true
+[ -x /usr/local/bin/lopsi-boot-logger ] && /usr/local/bin/lopsi-boot-logger stage 5 2>/dev/null || true
+# Do not xsetroot here — it paints blue long before Tk draws the setup window (looks "stuck").
+exec /usr/bin/python3 /usr/share/lopsi-desktop/lopsi_desktop.py

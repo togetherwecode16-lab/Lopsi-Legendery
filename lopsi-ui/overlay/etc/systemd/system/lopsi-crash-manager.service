@@ -1,0 +1,11 @@
+[Unit]
+Description=Lopsi crash monitor (snapshots + journal scan into /ram_restore; full RAM needs kdump)
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/lopsi/lopsi-crash-manager.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

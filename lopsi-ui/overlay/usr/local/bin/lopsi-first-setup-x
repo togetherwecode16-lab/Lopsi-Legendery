@@ -1,0 +1,17 @@
+#!/bin/sh
+# Lopsi OOBE under X — ncurses/dialog in fullscreen xterm (no GTK / D-Bus required).
+set -eu
+export PATH="/usr/local/bin:/usr/bin:/bin"
+[ -z "${DISPLAY:-}" ] && export DISPLAY=:0
+export TERM="${TERM:-xterm-256color}"
+
+exec /usr/bin/xterm \
+	+cm -bc \
+	-fa "DejaVu Sans Mono" \
+	-fs 14 \
+	-fullscreen \
+	-bg "#16213e" \
+	-fg "#e8eaf0" \
+	-cr "#7dd3fc" \
+	-T " Lopsi — First-run setup " \
+	-e /usr/local/bin/lopsi-first-setup "$@"

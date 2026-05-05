@@ -1,0 +1,56 @@
+#!/bin/sh
+# Test crash / recovery flow (userspace only — not a real kernel panic).
+#   lopsi-crash-fake session   — write /ram_restore snapshot + motd; simulates "session crash" for next login
+#   lopsi-crash-fake pid <n>  — send SIGABRT to process n
+set -eu
+RR=/ram_restore
+MODE="${1:-}"
+export PATH="/usr/local/bin:/usr/bin:/bin"
+
+do_session() {
+	mkdir -p "$RR/snapshots" /etc/motd.d 2>/dev/null || true
+	ts="$(date +%Y%m%d-%H%M%S)"
+	d="$RR/snapshots/fake-$ts"
+	mkdir -p "$d"
+	{
+		echo "fake session crash $ts"
+		uptime 2>/dev/null || true
+		date -Iseconds
+	} >"$d/README.txt"
+	ps auxww >"$d/ps_aux.txt" 2>/dev/null || true
+	journalctl -b -n 50 --no-pager >"$d/journal.txt" 2>/dev/null || true
+	# Optional app list to re-run after reboot (edit as needed)
+	cat >"$RR/restore.list" <<'EOF'
+# One executable path or command name per line (lopsi-crash-restore runs at login if you add it to profile)
+# /usr/bin/python3
+EOF
+	echo "fake-culprit" >"$RR/culprit_exe"
+	cat >"$RR/motd_fragment" <<'EOF'
+
+ ** Lopsi Legendery OS — recovery data under /ram_restore/ **
+ A test crash was simulated. Review snapshots, then:  sudo reboot
+ Or after login:  lopsi-crash-restore
+
+EOF
+	/usr/lib/lopsi/lopsi-crash-install-motd.sh 2>/dev/null || true
+	echo "Wrote $d and $RR/motd_fragment (login motd if PAM motd enabled)."
+}
+
+case "$MODE" in
+session) do_session ;;
+pid)
+	PID="${2:-}"
+	if [ -z "$PID" ]; then
+		echo "usage: lopsi-crash-fake pid <pid>" >&2
+		exit 2
+	fi
+	case "$PID" in *[!0-9]*) echo "pid must be numeric" >&2; exit 2 ;; esac
+	if [ "$PID" -le 1 ]; then echo "refusing pid" >&2; exit 1; fi
+	if ! kill -0 "$PID" 2>/dev/null; then echo "no such process" >&2; exit 1; fi
+	kill -ABRT "$PID" && echo "sent SIGABRT to $PID"
+	;;
+*)
+	echo "usage: lopsi-crash-fake session | lopsi-crash-fake pid <pid>" >&2
+	exit 2
+	;;
+esac

@@ -1,0 +1,12 @@
+[Unit]
+Description=Lopsi boot log — stage 3 (SYSTEMD Services Loaded)
+After=multi-user.target
+Wants=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lopsi-boot-logger stage 3
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

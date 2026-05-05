@@ -1,0 +1,12 @@
+[Unit]
+Description=Lopsi boot log — stage 2 (Lopsi Services Loaded)
+After=lopsi-bootlog-stage-1-kernel.service lopsi-network-eth0.service
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lopsi-boot-logger stage 2
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

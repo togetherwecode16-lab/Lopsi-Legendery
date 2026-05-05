@@ -1,0 +1,1 @@
+Now windows going behind controlbar by default fix this and use a easier metho when cursor on control bar wether all windws disepaer or not the screen except controlbar should be gray witha  black measegee Cursor on controlbar not fully gray like trasperenat gray

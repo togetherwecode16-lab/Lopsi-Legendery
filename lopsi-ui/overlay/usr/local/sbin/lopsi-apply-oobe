@@ -1,0 +1,254 @@
+#!/bin/bash
+# OOBE: incremental step1|2|3 (GUI), or legacy batch stdin (6 lines / dialog).
+# POSIX users/passwords are always managed via passwd/shadow (same as useradd/chpasswd);
+# there is no separate "kernel-only" account API — these tools are the supported interface.
+set -euo pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+MARKER=/var/lib/lopsi/setup-complete
+OOBE_LOGIN_STATE=/var/lib/lopsi/oobe-login
+ID=/usr/bin/id
+USERADD=/usr/sbin/useradd
+USERMOD=/usr/sbin/usermod
+CHPASSWD=/usr/sbin/chpasswd
+CHOWN=/usr/bin/chown
+RM=/bin/rm
+MV=/usr/bin/mv
+CP=/usr/bin/cp
+MKDIR=/bin/mkdir
+CHMOD=/bin/chmod
+[[ "$($ID -u)" -eq 0 ]] || { echo "Must run as root (sudo)." >&2; exit 1; }
+
+if [[ "${1:-}" = "--reset-marker" ]]; then
+	$RM -f "$MARKER" "$OOBE_LOGIN_STATE"
+	$RM -f /run/lopsi-oobe-cloned 2>/dev/null || true
+	echo "Marker removed — run login setup again." >&2
+	exit 0
+fi
+
+# Debian-style passwords: chpasswd(8) (shadow-utils; same stack as useradd/usermod).
+oobe_chpasswd() {
+	local user="$1" pass="$2"
+	if [[ ! -x "$CHPASSWD" ]]; then
+		echo "chpasswd missing at $CHPASSWD (install passwd package)." >&2
+		return 1
+	fi
+	printf '%s:%s\n' "$user" "$pass" | "$CHPASSWD"
+}
+
+compute_host_label() {
+	local raw
+	raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr '_' '-')"
+	HOST_LABEL="$(printf '%s' "$raw" | LC_ALL=C tr -cd 'a-z0-9-')"
+	if [[ -z "$HOST_LABEL" || "${HOST_LABEL:0:1}" != [a-z] ]]; then
+		HOST_LABEL=lopsi
+	elif [[ "${#HOST_LABEL}" -gt 63 ]]; then
+		HOST_LABEL="${HOST_LABEL:0:63}"
+	fi
+}
+
+ensure_hosts_have_hostname() {
+	local h="$1"
+	[[ -f /etc/hosts ]] || : >/etc/hosts
+	if ! grep -qE '^127\.0\.0\.1[[:space:]]+localhost' /etc/hosts 2>/dev/null; then
+		printf '%s\t%s\n' "127.0.0.1" "localhost" >>/etc/hosts
+	fi
+	if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts 2>/dev/null; then
+		sed -i "s/^127\\.0\\.1\\.1.*/127.0.1.1	${h}/" /etc/hosts || true
+	else
+		printf '%s\t%s\n' "127.0.1.1" "$h" >>/etc/hosts
+	fi
+}
+
+oobe_run_step1() {
+	local f="$1"
+	[[ -r "$f" ]] || { echo "Missing $f" >&2; exit 2; }
+	local LOGIN GECOS
+	local -a lines
+	mapfile -t lines <"$f"
+	[[ "${#lines[@]}" -ge 1 ]] || { echo "Invalid account input." >&2; exit 2; }
+	LOGIN="${lines[0]}"
+	GECOS="${lines[1]:-}"
+	$RM -f "$f"
+
+	LOGIN="${LOGIN:-lopsi}"
+	LOGIN="$(printf '%s' "$LOGIN" | tr '[:upper:]' '[:lower:]')"
+	if ! [[ "$LOGIN" =~ ^[a-z_][a-z0-9-]{0,31}$ ]]; then
+		echo "Invalid username." >&2
+		exit 2
+	fi
+	[[ "$LOGIN" != "root" ]] || { echo "Cannot use username root." >&2; exit 2; }
+
+	printf '%s\n' "$LOGIN" >"$OOBE_LOGIN_STATE"
+	$CHMOD 600 "$OOBE_LOGIN_STATE" 2>/dev/null || true
+
+	compute_host_label "$LOGIN"
+	ensure_hosts_have_hostname "$HOST_LABEL"
+	echo "$HOST_LABEL" >/etc/hostname
+
+	local CLONED_FROM_OOBE=0
+	local OLDUSER=lopsi
+	if ! $ID -u "$LOGIN" &>/dev/null && [[ -d "/home/$LOGIN" ]]; then
+		$RM -rf "/home/$LOGIN"
+	fi
+
+	if $ID -u "$LOGIN" &>/dev/null; then
+		if [[ "$LOGIN" != "$OLDUSER" ]] && [[ -f "$MARKER" ]]; then
+			echo "Username $LOGIN already in use." >&2
+			exit 2
+		fi
+	else
+		if $ID -u "$OLDUSER" &>/dev/null && [[ "$LOGIN" != "$OLDUSER" ]]; then
+			if $USERMOD -l "$LOGIN" "$OLDUSER" 2>/dev/null; then
+				if [[ -d "/home/$OLDUSER" ]]; then
+					if ! $USERMOD -m -d "/home/$LOGIN" "$LOGIN" 2>/dev/null; then
+						$MV "/home/$OLDUSER" "/home/$LOGIN" 2>/dev/null || true
+						$USERMOD -d "/home/$LOGIN" "$LOGIN" 2>/dev/null || true
+					fi
+				fi
+			else
+				CLONED_FROM_OOBE=1
+				if ! $USERADD -m -s /bin/bash -c "$GECOS" "$LOGIN"; then
+					echo "Could not create user $LOGIN ($USERADD failed)." >&2
+					exit 4
+				fi
+				if [[ -d "/home/$OLDUSER" ]]; then
+					$CP -a "/home/$OLDUSER/." "/home/$LOGIN/" 2>/dev/null || true
+					$CHOWN -R "$LOGIN:$LOGIN" "/home/$LOGIN" 2>/dev/null || true
+				fi
+			fi
+		elif ! $ID -u "$LOGIN" &>/dev/null; then
+			if ! $USERADD -m -s /bin/bash -c "$GECOS" "$LOGIN"; then
+				echo "Could not create user $LOGIN ($USERADD failed)." >&2
+				exit 4
+			fi
+			$USERMOD -aG sudo,audio,video,render,netdev "$LOGIN" 2>/dev/null || \
+			$USERMOD -aG sudo,netdev "$LOGIN" 2>/dev/null || true
+		fi
+	fi
+
+	if $ID -u "$LOGIN" &>/dev/null; then
+		$USERMOD -c "$GECOS" "$LOGIN" 2>/dev/null || true
+		$USERMOD -aG sudo,audio,video,render,netdev "$LOGIN" 2>/dev/null || \
+		$USERMOD -aG sudo,netdev "$LOGIN" 2>/dev/null || true
+	fi
+
+	if [[ "$CLONED_FROM_OOBE" -eq 1 ]]; then
+		touch /run/lopsi-oobe-cloned
+	else
+		$RM -f /run/lopsi-oobe-cloned 2>/dev/null || true
+	fi
+	echo "Account step saved." >&2
+}
+
+oobe_run_step2() {
+	local f="$1" LOGIN PASS1
+	[[ -r "$f" ]] || { echo "Missing $f" >&2; exit 2; }
+	[[ -f "$OOBE_LOGIN_STATE" ]] || { echo "Run account step first." >&2; exit 2; }
+	LOGIN="$(tr -d '\n' <"$OOBE_LOGIN_STATE")"
+	IFS= read -r PASS1 <"$f" || exit 2
+	$RM -f "$f"
+	[[ -n "$PASS1" ]] || { echo "Empty password." >&2; exit 2; }
+	LOGIN="$(printf '%s' "$LOGIN" | tr '[:upper:]' '[:lower:]')"
+
+	if ! oobe_chpasswd "$LOGIN" "$PASS1"; then
+		echo "chpasswd failed for $LOGIN." >&2
+		exit 5
+	fi
+	$USERMOD -aG sudo,audio,video,render,netdev "$LOGIN" 2>/dev/null || \
+	$USERMOD -aG sudo,netdev "$LOGIN" 2>/dev/null || true
+	echo "Login password saved." >&2
+}
+
+oobe_run_step3() {
+	local f="$1" LOGIN RPASS RPASS2
+	[[ -r "$f" ]] || { echo "Missing $f" >&2; exit 2; }
+	[[ -f "$OOBE_LOGIN_STATE" ]] || { echo "Run account step first." >&2; exit 2; }
+	LOGIN="$(tr -d '\n' <"$OOBE_LOGIN_STATE")"
+	IFS= read -r RPASS <"$f" || exit 2
+	IFS= read -r RPASS2 <"$f" || exit 2
+	$RM -f "$f"
+	[[ -n "$RPASS" ]] || { echo "Empty root password." >&2; exit 2; }
+	[[ "$RPASS" == "$RPASS2" ]] || { echo "Root passwords do not match." >&2; exit 3; }
+	LOGIN="$(printf '%s' "$LOGIN" | tr '[:upper:]' '[:lower:]')"
+
+	if ! oobe_chpasswd root "$RPASS"; then
+		echo "chpasswd failed for root." >&2
+		exit 6
+	fi
+
+	# Disable console autologin: require username/password at getty.
+	$RM -f /etc/systemd/system/getty@tty1.service.d/autologin.conf
+
+	$MKDIR -p /var/lib/lopsi
+	umask 077
+	touch "$MARKER"
+	$RM -f "$OOBE_LOGIN_STATE"
+
+	# Setup finished: on next boot require graphical login (disable LightDM autologin).
+	if [[ -f /etc/lightdm/lightdm.conf.d/99-lopsi.conf ]]; then
+		sed -i 's/^autologin-user=.*/autologin-user=/' /etc/lightdm/lightdm.conf.d/99-lopsi.conf 2>/dev/null || true
+		sed -i 's/^autologin-session=.*/autologin-session=/' /etc/lightdm/lightdm.conf.d/99-lopsi.conf 2>/dev/null || true
+	fi
+
+	if [[ -f /run/lopsi-oobe-cloned ]]; then
+		echo "Note: Reboot to use account $LOGIN. This session may still be the factory user." >&2
+		$RM -f /run/lopsi-oobe-cloned 2>/dev/null || true
+	fi
+	echo "Setup saved." >&2
+}
+
+if [[ "${1:-}" = "step1" && -n "${2:-}" ]]; then
+	oobe_run_step1 "$2"
+	exit 0
+fi
+if [[ "${1:-}" = "step2" && -n "${2:-}" ]]; then
+	oobe_run_step2 "$2"
+	exit 0
+fi
+if [[ "${1:-}" = "step3" && -n "${2:-}" ]]; then
+	oobe_run_step3 "$2"
+	exit 0
+fi
+
+if [[ -r /tmp/lopsi-oobe-answers ]]; then
+	exec 0</tmp/lopsi-oobe-answers
+fi
+
+LOGIN=""
+PASS1=""
+PASS2=""
+GECOS=""
+RPASS=""
+RPASS2=""
+IFS= read -r LOGIN || exit 1
+IFS= read -r PASS1 || exit 1
+IFS= read -r PASS2 || exit 1
+IFS= read -r GECOS || exit 1
+IFS= read -r RPASS || exit 1
+IFS= read -r RPASS2 || exit 1
+
+LOGIN="${LOGIN:-lopsi}"
+LOGIN="$(printf '%s' "$LOGIN" | tr '[:upper:]' '[:lower:]')"
+if ! [[ "$LOGIN" =~ ^[a-z_][a-z0-9-]{0,31}$ ]]; then
+	echo "Invalid username." >&2
+	exit 2
+fi
+[[ "$LOGIN" != "root" ]] || { echo "Cannot use username root." >&2; exit 2; }
+[[ -n "$PASS1" ]] || { echo "Empty password." >&2; exit 2; }
+[[ "$PASS1" == "$PASS2" ]] || { echo "Login passwords do not match." >&2; exit 2; }
+[[ -n "$RPASS" ]] || { echo "Empty root password." >&2; exit 2; }
+[[ "$RPASS" == "$RPASS2" ]] || { echo "Root passwords do not match." >&2; exit 3; }
+
+TMP1=$(mktemp /tmp/lopsi-legacy-oobe1.XXXXXX)
+TMP2=$(mktemp /tmp/lopsi-legacy-oobe2.XXXXXX)
+TMP3=$(mktemp /tmp/lopsi-legacy-oobe3.XXXXXX)
+$CHMOD 600 "$TMP1" "$TMP2" "$TMP3"
+printf '%s\n%s\n' "$LOGIN" "$GECOS" >"$TMP1"
+printf '%s\n' "$PASS1" >"$TMP2"
+printf '%s\n%s\n' "$RPASS" "$RPASS2" >"$TMP3"
+oobe_run_step1 "$TMP1"
+oobe_run_step2 "$TMP2"
+oobe_run_step3 "$TMP3"
+$RM -f "$TMP1" "$TMP2" "$TMP3" 2>/dev/null || true
+exit 0

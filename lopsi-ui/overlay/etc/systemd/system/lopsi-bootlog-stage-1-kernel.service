@@ -1,0 +1,16 @@
+[Unit]
+Description=Lopsi boot log — stage 1 (Kernel Loaded)
+DefaultDependencies=no
+After=local-fs.target
+Wants=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lopsi-boot-logger stage 1
+RemainAfterExit=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=local-fs.target

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Compatibility name — OOBE runs in fullscreen Tk (/usr/share/lopsi-desktop/).
+exec /usr/local/bin/lopsi-session

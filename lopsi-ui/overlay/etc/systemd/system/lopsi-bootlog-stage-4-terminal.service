@@ -1,0 +1,12 @@
+[Unit]
+Description=Lopsi boot log — stage 4 (Debian terminal ready)
+After=multi-user.target lopsi-bootlog-stage-3-systemd.service getty@tty1.service
+Wants=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lopsi-boot-logger stage 4
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

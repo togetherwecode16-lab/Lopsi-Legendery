@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+import json
+import os
+import signal
+import time
+
+STATE_DIR = "/var/lib/lopsi"
+LOG_DIR = "/debug/logs/managment-logs"
+LOG_FILE = os.path.join(LOG_DIR, "manager.log")
+
+
+def log(msg: str) -> None:
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}\n")
+    except OSError:
+        pass
+
+
+def state_path(instance_id: str) -> str:
+    if instance_id == "main":
+        return os.path.join(STATE_DIR, "dummy-process.state")
+    return os.path.join(STATE_DIR, f"dummy-process.{instance_id}.state")
+
+
+def update_state_for(instance_id: str, paused: bool) -> None:
+    path = state_path(instance_id)
+    try:
+        d: dict = {}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                d = raw
+        d["paused"] = paused
+        d.setdefault("battery_save_pct", 35)
+        d.setdefault("performance_boost_pct", 25)
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+    except Exception:
+        pass
+
+
+def iter_dummy_instances() -> list[tuple[str, int]]:
+    """Return (instance_id, pid) for each running dummy worker."""
+    out: list[tuple[str, int]] = []
+
+    def try_add(pid_path: str, iid: str) -> None:
+        try:
+            with open(pid_path, encoding="utf-8") as f:
+                p = int(f.read().strip())
+        except (ValueError, OSError):
+            return
+        try:
+            os.kill(p, 0)
+        except OSError:
+            return
+        try:
+            with open(f"/proc/{p}/cmdline", "rb") as cf:
+                cmd = cf.read().replace(b"\x00", b" ").decode("utf-8", errors="replace")
+        except OSError:
+            cmd = ""
+        if "lopsi-dummy-worker" not in cmd:
+            return
+        out.append((iid, p))
+
+    main_pid = os.path.join(STATE_DIR, "dummy-process.pid")
+    if os.path.isfile(main_pid):
+        try_add(main_pid, "main")
+
+    try:
+        for name in os.listdir(STATE_DIR):
+            if name == "dummy-process.pid":
+                continue
+            if not (name.startswith("dummy-process.") and name.endswith(".pid")):
+                continue
+            iid = name[len("dummy-process.") : -len(".pid")]
+            if not iid:
+                continue
+            try_add(os.path.join(STATE_DIR, name), iid)
+    except OSError:
+        pass
+    return out
+
+
+def load1() -> float:
+    try:
+        with open("/proc/loadavg", encoding="utf-8") as f:
+            return float(f.read().split()[0])
+    except OSError:
+        return 0.0
+
+
+def main() -> None:
+    paused_by: dict[str, bool] = {}
+    while True:
+        instances = iter_dummy_instances()
+        live = {iid for iid, _ in instances}
+        for k in list(paused_by.keys()):
+            if k not in live:
+                del paused_by[k]
+
+        if not instances:
+            time.sleep(2.0)
+            continue
+
+        l = load1()
+        if l > 1.6:
+            for iid, p in instances:
+                if paused_by.get(iid):
+                    continue
+                try:
+                    os.kill(p, signal.SIGSTOP)
+                    paused_by[iid] = True
+                    update_state_for(iid, True)
+                    log(
+                        f"Paused lopsi-dummy-worker instance={iid} pid={p} "
+                        "(battery/performance policy)"
+                    )
+                except OSError:
+                    pass
+        elif l < 1.1:
+            for iid, p in instances:
+                if not paused_by.get(iid):
+                    continue
+                try:
+                    os.kill(p, signal.SIGCONT)
+                    paused_by[iid] = False
+                    update_state_for(iid, False)
+                    log(f"Resumed lopsi-dummy-worker instance={iid} pid={p}")
+                except OSError:
+                    pass
+        time.sleep(2.0)
+
+
+if __name__ == "__main__":
+    main()

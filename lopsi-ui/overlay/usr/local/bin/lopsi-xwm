@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""
+Lopsi XWM — minimal reparenting window manager for X11 (title bar, drag move, resize edges/corners, close, maximize).
+
+Frames normal override_redirect=False windows. Skips:
+  WM_CLASS LopsiShell (fullscreen Tk shell), WM_CLASS Tk (in-app titlebars),
+  _NET_WM_WINDOW_TYPE_DESKTOP, and OverrideRedirect windows.
+
+Wayland (cage) does not run this script.
+
+Requires: python3-xlib (Debian package python3-xlib).
+Environment:
+  LOPSI_XWM_DISABLE=1   — exit immediately (session falls back to bare root)
+  LOPSI_XWM_VERBOSE=1   — also log to stderr
+  LOPSI_XWM_TITLE_BG / LOPSI_XWM_TITLE_HI — optional #RRGGBB title colors
+  LOPSI_XWM_RESIZE — outer resize gutter in px (default 5)
+"""
+from __future__ import annotations
+
+import array
+import os
+import select
+import sys
+import traceback
+
+try:
+    from Xlib import X, cursorfont, display, error
+    from Xlib.protocol.event import ClientMessage
+except ImportError as exc:
+    sys.stderr.write(f"lopsi-xwm: install python3-xlib ({exc})\n")
+    sys.exit(1)
+
+# X11 ConfigureWindow value mask bits (X.h)
+_CWX = 1 << 0
+_CWY = 1 << 1
+_CWWidth = 1 << 2
+_CWHeight = 1 << 3
+_CWBorderWidth = 1 << 4
+
+BORDER = 1
+TITLE_H = 24
+CLOSE_W = 28
+MAX_W = 28
+MIN_FRAME_W = 120
+MIN_FRAME_H = 80
+MIN_CLIENT_W = 80
+MIN_CLIENT_H = 60
+
+
+def _resize_gutter() -> int:
+    try:
+        v = int(os.environ.get("LOPSI_XWM_RESIZE", "5"))
+        return max(2, min(v, 24))
+    except (TypeError, ValueError):
+        return 5
+
+LOG_PATH = "/debug/logs/lopsi-xwm.log"
+
+
+def log(msg: str) -> None:
+    line = f"lopsi-xwm: {msg}\n"
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+    if os.environ.get("LOPSI_XWM_VERBOSE"):
+        sys.stderr.write(line)
+
+
+def _parse_rgb(s: str, default: int) -> int:
+    s = (s or "").strip()
+    if s.startswith("#") and len(s) == 7:
+        return int(s[1:3], 16) << 16 | int(s[3:5], 16) << 8 | int(s[5:7], 16)
+    return default
+
+
+def _get_atom(dpy: display.Display, name: str) -> int:
+    return dpy.intern_atom(name, False)
+
+
+def _alloc_color(dpy: display.Display, screen, rgb: int) -> int:
+    r = (rgb >> 16) & 0xFF
+    g = (rgb >> 8) & 0xFF
+    b = rgb & 0xFF
+    try:
+        cmap = screen.default_colormap
+        return cmap.alloc_color(r << 8, g << 8, b << 8).pixel
+    except error.XError:
+        return screen.black_pixel
+
+
+def _get_wm_class(dpy: display.Display, win) -> tuple[str, str]:
+    try:
+        a = _get_atom(dpy, "WM_CLASS")
+        prop = win.get_full_property(a, X.AnyPropertyType, 0, 4096)
+        if not prop or prop.value is None:
+            return ("", "")
+        v = prop.value
+        if isinstance(v, bytes):
+            parts = v.split(b"\0")
+        elif isinstance(v, (list, tuple, array.array)):
+            parts = b"".join(bytes(x) if not isinstance(x, bytes) else x for x in v).split(b"\0")
+        else:
+            return ("", "")
+        p0 = parts[0].decode("latin-1", errors="replace") if parts else ""
+        p1 = parts[1].decode("latin-1", errors="replace") if len(parts) > 1 else ""
+        return (p0, p1)
+    except error.XError:
+        return ("", "")
+
+
+def _get_net_wm_type_atom(dpy: display.Display, win) -> int | None:
+    try:
+        a = _get_atom(dpy, "_NET_WM_WINDOW_TYPE")
+        prop = win.get_full_property(a, X.AnyPropertyType, 0, 32)
+        if not prop or prop.value is None:
+            return None
+        if isinstance(prop.value, (list, tuple)) and prop.value:
+            return int(prop.value[0])
+        return int(prop.value)  # type: ignore[arg-type]
+    except (error.XError, TypeError, ValueError):
+        return None
+
+
+def _get_wm_name(dpy: display.Display, win) -> str:
+    try:
+        an = _get_atom(dpy, "_NET_WM_NAME")
+        u8 = _get_atom(dpy, "UTF8_STRING")
+        prop = win.get_full_property(an, u8, 0, 2048)
+        if prop and prop.value:
+            raw = prop.value
+            if isinstance(raw, bytes):
+                return raw.decode("utf-8", errors="replace")
+    except error.XError:
+        pass
+    try:
+        an = _get_atom(dpy, "WM_NAME")
+        prop = win.get_full_property(an, X.AnyPropertyType, 0, 1024)
+        if prop and prop.value:
+            raw = prop.value
+            if isinstance(raw, bytes):
+                return raw.decode("latin-1", errors="replace")
+    except error.XError:
+        pass
+    return ""
+
+
+def _hit_resize_zone(fw: int, fh: int, x: int, y: int, g: int) -> str | None:
+    """Return n/s/e/w/ne/nw/se/sw if (x,y) is in the outer resize gutter."""
+    on_n = y < g
+    on_s = y >= fh - g
+    on_w = x < g
+    on_e = x >= fw - g
+    if on_n and on_w:
+        return "nw"
+    if on_n and on_e:
+        return "ne"
+    if on_s and on_w:
+        return "sw"
+    if on_s and on_e:
+        return "se"
+    if on_n:
+        return "n"
+    if on_s:
+        return "s"
+    if on_w:
+        return "w"
+    if on_e:
+        return "e"
+    return None
+
+
+def _should_skip(dpy: display.Display, win) -> bool:
+    try:
+        if win.get_attributes().override_redirect:
+            return True
+    except error.XError:
+        return True
+    _inst, cls = _get_wm_class(dpy, win)
+    if cls in ("LopsiShell", "Tk"):
+        return True
+    desk = _get_atom(dpy, "_NET_WM_WINDOW_TYPE_DESKTOP")
+    ut = _get_net_wm_type_atom(dpy, win)
+    if ut is not None and desk and ut == desk:
+        return True
+    return False
+
+
+class Managed:
+    __slots__ = (
+        "client",
+        "frame",
+        "title",
+        "gutter",
+        "drag",
+        "maxed",
+        "saved_geom",
+        "resize_mode",
+        "resize_origin",
+    )
+
+    def __init__(self, client, frame, title, gutter: int) -> None:
+        self.client = client
+        self.frame = frame
+        self.title = title
+        self.gutter = gutter
+        # (root_x0, root_y0, frame_x0, frame_y0) while moving from title bar
+        self.drag: tuple[int, int, int, int] | None = None
+        self.maxed = False
+        self.saved_geom: tuple[int, int, int, int] | None = None
+        # n/s/e/w/ne/nw/se/sw while resizing frame from gutter
+        self.resize_mode: str | None = None
+        # (root_x0, root_y0, frame_x, frame_y, frame_w, frame_h) at resize press
+        self.resize_origin: tuple[int, int, int, int, int, int] | None = None
+
+
+class LopsiXWM:
+    def __init__(self) -> None:
+        self.dpy = display.Display()
+        self.screen = self.dpy.screen()
+        self.root = self.screen.root
+        self.white = self.screen.white_pixel
+        self.black = self.screen.black_pixel
+        tb = _parse_rgb(os.environ.get("LOPSI_XWM_TITLE_BG", ""), 0x2D3A4A)
+        self.pixel_title = _alloc_color(self.dpy, self.screen, tb)
+        self.atom_wm_protocols = _get_atom(self.dpy, "WM_PROTOCOLS")
+        self.atom_wm_delete = _get_atom(self.dpy, "WM_DELETE_WINDOW")
+        self.font = None
+        for fn in ("9x15", "7x14", "fixed"):
+            try:
+                self.font = self.dpy.open_font(fn)
+                break
+            except error.XError:
+                continue
+        self.client_to_m: dict[int, Managed] = {}
+        self.frame_to_m: dict[int, Managed] = {}
+        self.title_to_m: dict[int, Managed] = {}
+        self._cursor_default = self.dpy.create_font_cursor(cursorfont.XC_left_ptr)
+        self._cursors: dict[str, int] = {}
+        for key, cid in (
+            ("nw", cursorfont.XC_top_left_corner),
+            ("ne", cursorfont.XC_top_right_corner),
+            ("sw", cursorfont.XC_bottom_left_corner),
+            ("se", cursorfont.XC_bottom_right_corner),
+            ("n", cursorfont.XC_top_side),
+            ("s", cursorfont.XC_bottom_side),
+            ("w", cursorfont.XC_left_side),
+            ("e", cursorfont.XC_right_side),
+        ):
+            try:
+                self._cursors[key] = self.dpy.create_font_cursor(cid)
+            except error.XError:
+                pass
+
+    def run(self) -> None:
+        self.root.change_attributes(
+            event_mask=X.SubstructureRedirectMask
+            | X.SubstructureNotifyMask
+            | X.PropertyChangeMask
+        )
+        self.dpy.sync()
+        log("started DISPLAY=%s" % os.environ.get("DISPLAY", "?"))
+        while True:
+            try:
+                if self.dpy.pending_events() == 0:
+                    select.select([self.dpy], [], [], 0.2)
+                ev = self.dpy.next_event()
+            except (error.XError, KeyboardInterrupt) as e:
+                if isinstance(e, KeyboardInterrupt):
+                    break
+                log(f"next_event: {e}")
+                continue
+            try:
+                self._dispatch(ev)
+            except Exception as ex:
+                log(f"{ex}\n{traceback.format_exc()}")
+
+    def _dispatch(self, ev) -> None:
+        t = ev.type
+        if t == X.MapRequest:
+            self._map_request(ev.window)
+        elif t == X.ConfigureRequest:
+            self._configure_request(ev)
+        elif t == X.UnmapNotify:
+            self._unmap(ev.window)
+        elif t == X.DestroyNotify:
+            self._destroy(ev.window)
+        elif t == X.ButtonPress:
+            self._button_press(ev)
+        elif t == X.ButtonRelease:
+            self._button_release(ev)
+        elif t == X.MotionNotify:
+            self._motion(ev)
+        elif t == X.EnterNotify:
+            wid = ev.window.id
+            if wid in self.frame_to_m and not (
+                ev.state & (X.Button1Mask | X.Button2Mask | X.Button3Mask)
+            ):
+                m = self.frame_to_m[wid]
+                self._cursor_for_frame_point(m, ev.event_x, ev.event_y)
+        elif t == X.LeaveNotify:
+            if ev.window.id in self.frame_to_m:
+                try:
+                    ev.window.change_attributes(cursor=self._cursor_default)
+                except error.XError:
+                    pass
+        elif t == X.Expose:
+            wid = ev.window.id
+            if wid in self.title_to_m:
+                self._draw_title(ev.window)
+
+    def _map_request(self, client) -> None:
+        try:
+            cid = client.id
+            if cid in self.client_to_m:
+                client.map()
+                return
+            if _should_skip(self.dpy, client):
+                client.map()
+                return
+            tree = client.query_tree()
+            if tree.parent != self.root:
+                client.map()
+                return
+            geom = client.get_geometry()
+            w0 = max(int(geom.width), MIN_CLIENT_W)
+            h0 = max(int(geom.height), MIN_CLIENT_H)
+            x0, y0 = int(geom.x), int(geom.y)
+            g = _resize_gutter()
+            d = self.screen.root_depth
+            v = self.screen.root_visual
+            fw = w0 + 2 * g
+            fh = h0 + TITLE_H + 2 * g
+            frame = self.root.create_window(
+                x0,
+                y0,
+                fw,
+                fh,
+                BORDER,
+                d,
+                X.InputOutput,
+                v,
+                background_pixel=self.pixel_title,
+                border_pixel=self.black,
+                event_mask=X.SubstructureRedirectMask
+                | X.SubstructureNotifyMask
+                | X.ButtonPressMask
+                | X.ButtonReleaseMask
+                | X.PointerMotionMask
+                | X.EnterWindowMask
+                | X.LeaveWindowMask
+                | X.ExposureMask,
+            )
+            title = frame.create_window(
+                g,
+                g,
+                w0,
+                TITLE_H,
+                0,
+                d,
+                X.InputOutput,
+                v,
+                background_pixel=self.pixel_title,
+                event_mask=X.ButtonPressMask
+                | X.ButtonReleaseMask
+                | X.ButtonMotionMask
+                | X.ExposureMask,
+            )
+            client.reparent(frame, g, g + TITLE_H)
+            m = Managed(client, frame, title, g)
+            self.client_to_m[cid] = m
+            self.frame_to_m[frame.id] = m
+            self.title_to_m[title.id] = m
+            frame.map()
+            title.map()
+            client.map()
+        except error.XError as e:
+            log(f"map_request: {e}")
+            try:
+                client.map()
+            except error.XError:
+                pass
+
+    def _configure_request(self, ev) -> None:
+        wid = ev.window.id
+        if wid not in self.client_to_m:
+            return
+        m = self.client_to_m[wid]
+        vm = int(ev.value_mask)
+        g = m.gutter
+        try:
+            cg = m.client.get_geometry()
+            cw, ch = int(cg.width), int(cg.height)
+            if vm & _CWWidth:
+                cw = max(int(ev.width), MIN_CLIENT_W)
+            if vm & _CWHeight:
+                ch = max(int(ev.height), MIN_CLIENT_H)
+            fw = cw + 2 * g
+            fh = ch + TITLE_H + 2 * g
+            m.frame.configure(width=fw, height=fh)
+            m.title.configure(width=cw)
+            kw: dict = {}
+            if vm & _CWBorderWidth:
+                kw["border_width"] = int(ev.border_width)
+            m.client.configure(width=cw, height=ch, **kw)
+        except error.XError as e:
+            log(f"configure_request: {e}")
+
+    def _remove(self, m: Managed) -> None:
+        self.client_to_m.pop(m.client.id, None)
+        self.frame_to_m.pop(m.frame.id, None)
+        self.title_to_m.pop(m.title.id, None)
+        try:
+            m.title.destroy()
+        except error.XError:
+            pass
+        try:
+            m.frame.destroy()
+        except error.XError:
+            pass
+
+    def _unmap(self, win) -> None:
+        wid = win.id
+        if wid in self.client_to_m:
+            self._remove(self.client_to_m[wid])
+
+    def _destroy(self, win) -> None:
+        wid = win.id
+        if wid in self.client_to_m:
+            self._remove(self.client_to_m[wid])
+        elif wid in self.frame_to_m:
+            self._remove(self.frame_to_m[wid])
+        elif wid in self.title_to_m:
+            self._remove(self.title_to_m[wid])
+
+    def _button_press(self, ev) -> None:
+        wid = ev.window.id
+        m = self.title_to_m.get(wid) or self.frame_to_m.get(wid)
+        if not m:
+            return
+        try:
+            m.frame.raise_window()
+            m.client.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+        except error.XError:
+            pass
+
+        # Resize from frame outer gutter
+        if wid == m.frame.id:
+            if m.maxed:
+                m.maxed = False
+                m.saved_geom = None
+            fg = m.frame.get_geometry()
+            fx, fy, ffw, ffh = int(fg.x), int(fg.y), int(fg.width), int(fg.height)
+            zone = _hit_resize_zone(ffw, ffh, ev.event_x, ev.event_y, m.gutter)
+            if zone:
+                m.resize_mode = zone
+                m.resize_origin = (ev.root_x, ev.root_y, fx, fy, ffw, ffh)
+                try:
+                    m.frame.grab_pointer(
+                        True,
+                        X.PointerMotionMask | X.ButtonReleaseMask,
+                        X.GrabModeAsync,
+                        X.GrabModeAsync,
+                        X.NONE,
+                        X.NONE,
+                        X.CurrentTime,
+                    )
+                except error.XError:
+                    m.resize_mode = None
+                    m.resize_origin = None
+            return
+
+        if wid != m.title.id:
+            return
+        try:
+            fg = m.frame.get_geometry()
+            m.drag = (ev.root_x, ev.root_y, fg.x, fg.y)
+        except error.XError:
+            return
+        tw = max(fg.width - 2 * m.gutter, 40)
+        x_in = ev.event_x
+        if x_in >= tw - CLOSE_W:
+            self._close_client(m)
+            m.drag = None
+            return
+        if tw - CLOSE_W - MAX_W <= x_in < tw - CLOSE_W:
+            self._toggle_maximize(m)
+            m.drag = None
+            return
+        try:
+            m.title.grab_pointer(
+                True,
+                X.ButtonMotionMask | X.ButtonReleaseMask,
+                X.GrabModeAsync,
+                X.GrabModeAsync,
+                X.NONE,
+                X.NONE,
+                X.CurrentTime,
+            )
+        except error.XError:
+            m.drag = None
+
+    def _button_release(self, _ev) -> None:
+        for m in self.client_to_m.values():
+            m.drag = None
+            m.resize_mode = None
+            m.resize_origin = None
+        try:
+            self.dpy.ungrab_pointer(X.CurrentTime)
+        except error.XError:
+            pass
+
+    def _cursor_for_frame_point(self, m: Managed, ex: int, ey: int) -> None:
+        try:
+            fg = m.frame.get_geometry()
+            fw, fh = int(fg.width), int(fg.height)
+            z = _hit_resize_zone(fw, fh, ex, ey, m.gutter)
+            cur = self._cursors.get(z, self._cursor_default)
+            m.frame.change_attributes(cursor=cur)
+        except error.XError:
+            pass
+
+    def _motion(self, ev) -> None:
+        wid = ev.window.id
+        m = self.title_to_m.get(wid)
+        if m and m.drag:
+            rx0, ry0, fx0, fy0 = m.drag
+            nx = fx0 + ev.root_x - rx0
+            ny = fy0 + ev.root_y - ry0
+            try:
+                m.frame.configure(x=nx, y=ny)
+            except error.XError:
+                pass
+            return
+
+        m = self.frame_to_m.get(wid)
+        if m and m.resize_mode and m.resize_origin:
+            self._apply_resize(m, ev)
+            return
+
+        m = self.frame_to_m.get(wid)
+        if m and not (ev.state & (X.Button1Mask | X.Button2Mask | X.Button3Mask)):
+            self._cursor_for_frame_point(m, ev.event_x, ev.event_y)
+
+    def _apply_resize(self, m: Managed, ev) -> None:
+        ro = m.resize_origin
+        mode = m.resize_mode
+        if not ro or not mode:
+            return
+        rx0, ry0, fx, fy, fw, fh = ro
+        dx = ev.root_x - rx0
+        dy = ev.root_y - ry0
+        g = m.gutter
+        min_fw = max(MIN_FRAME_W, MIN_CLIENT_W + 2 * g)
+        min_fh = max(MIN_FRAME_H, MIN_CLIENT_H + TITLE_H + 2 * g)
+        nfx, nfy, nfw, nfh = fx, fy, fw, fh
+
+        if mode == "e":
+            nfw = max(min_fw, fw + dx)
+        elif mode == "s":
+            nfh = max(min_fh, fh + dy)
+        elif mode == "w":
+            nfw = max(min_fw, fw - dx)
+            nfx = fx + dx
+        elif mode == "n":
+            nfh = max(min_fh, fh - dy)
+            nfy = fy + dy
+        elif mode == "se":
+            nfw = max(min_fw, fw + dx)
+            nfh = max(min_fh, fh + dy)
+        elif mode == "sw":
+            nfw = max(min_fw, fw - dx)
+            nfx = fx + dx
+            nfh = max(min_fh, fh + dy)
+        elif mode == "ne":
+            nfw = max(min_fw, fw + dx)
+            nfh = max(min_fh, fh - dy)
+            nfy = fy + dy
+        elif mode == "nw":
+            nfw = max(min_fw, fw - dx)
+            nfx = fx + dx
+            nfh = max(min_fh, fh - dy)
+            nfy = fy + dy
+        else:
+            return
+        try:
+            m.frame.configure(x=nfx, y=nfy, width=nfw, height=nfh)
+            iw = max(MIN_CLIENT_W, nfw - 2 * g)
+            ih = max(MIN_CLIENT_H, nfh - TITLE_H - 2 * g)
+            m.client.configure(width=iw, height=ih)
+            m.title.configure(width=iw)
+        except error.XError:
+            pass
+
+    def _toggle_maximize(self, m: Managed) -> None:
+        try:
+            rg = self.root.get_geometry()
+            fg = m.frame.get_geometry()
+            g = m.gutter
+            if not m.maxed:
+                m.saved_geom = (fg.x, fg.y, fg.width, fg.height)
+                m.frame.configure(x=0, y=0, width=rg.width, height=rg.height)
+                iw = max(rg.width - 2 * g, MIN_CLIENT_W)
+                ih = max(rg.height - TITLE_H - 2 * g, MIN_CLIENT_H)
+                m.client.configure(width=iw, height=ih)
+                m.title.configure(width=iw)
+                m.maxed = True
+            else:
+                if m.saved_geom:
+                    x, y, w, h = m.saved_geom
+                    m.frame.configure(x=x, y=y, width=w, height=h)
+                    inner_w = max(w - 2 * g, MIN_CLIENT_W)
+                    inner_h = max(h - TITLE_H - 2 * g, MIN_CLIENT_H)
+                    m.client.configure(width=inner_w, height=inner_h)
+                    m.title.configure(width=inner_w)
+                m.maxed = False
+                m.saved_geom = None
+        except error.XError as e:
+            log(f"maximize: {e}")
+
+    def _close_client(self, m: Managed) -> None:
+        try:
+            proto = m.client.get_full_property(self.atom_wm_protocols, X.AnyPropertyType, 0, 128)
+            want_del = False
+            if proto and proto.value:
+                vals = list(proto.value)
+                want_del = self.atom_wm_delete in vals
+            if want_del:
+                try:
+                    evt = ClientMessage(
+                        window=m.client,
+                        client_type=self.atom_wm_protocols,
+                        data=(32, [self.atom_wm_delete, 0, 0, 0, 0]),
+                    )
+                    m.client.send_event(evt, event_mask=0, propagate=False)
+                    return
+                except Exception as ex:
+                    log(f"WM_DELETE send failed, using kill_client: {ex}")
+            self.dpy.kill_client(m.client.id)
+        except error.XError as e:
+            log(f"close: {e}")
+
+    def _draw_title(self, title_win) -> None:
+        m = self.title_to_m.get(title_win.id)
+        if not m or not self.font:
+            return
+        try:
+            name = _get_wm_name(self.dpy, m.client) or "Window"
+            g = title_win.get_geometry()
+            w, h = int(g.width), int(g.height)
+            title_win.clear_area(0, 0, w, h)
+            label = name if len(name) < 52 else name[:49] + "…"
+            gc = title_win.create_gc(foreground=self.white, background=self.pixel_title)
+            asc = self.font.font_struct.ascent
+            y = min(h - 2, asc + 4)
+            title_win.draw_text(gc, 6, y, label.encode("latin-1", errors="replace"))
+        except error.XError:
+            pass
+
+
+def main() -> None:
+    if os.environ.get("LOPSI_XWM_DISABLE") == "1":
+        log("disabled (LOPSI_XWM_DISABLE=1)")
+        return
+    try:
+        LopsiXWM().run()
+    except KeyboardInterrupt:
+        pass
+    except Exception as ex:
+        log(f"fatal: {ex}\n{traceback.format_exc()}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

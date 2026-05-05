@@ -1,0 +1,81 @@
+# One Debian package per line. Comments and blank lines are ignored.
+# Installed in addition to minbase. Requires main,contrib,non-free,non-free-firmware (see mkrootfs.sh).
+# debian-archive-keyring: trusted keys for apt inside the image (relevant after first boot)
+debian-archive-keyring
+systemd
+systemd-sysv
+udev
+adduser
+passwd
+ifupdown
+iproute2
+isc-dhcp-client
+ca-certificates
+dbus
+dbus-user-session
+dbus-x11
+# Wayland kiosk compositor + XWayland (Tk still uses X11 on DISPLAY=…)
+seatd
+cage
+xwayland
+xserver-xorg-core
+# Broad Xorg driver coverage (replaces single fbdev/modesetting/libinput lines)
+xserver-xorg-video-all
+xserver-xorg-input-all
+xinit
+x11-xserver-utils
+# Graphical login (username/password on boot before desktop)
+lightdm
+lightdm-gtk-greeter
+openbox
+# xterm: Tk embed; rxvt-unicode: blurred/native translucent fallback (LOPSI_TERM_BLUR_STRENGTH)
+xterm
+rxvt-unicode
+fonts-dejavu-core
+python3
+python3-tk
+python3-xlib
+python3-pexpect
+# linux-image-* is added by mkrootfs.sh for your architecture
+initramfs-tools
+kmod
+haveged
+sudo
+openssl
+util-linux
+procps
+dialog
+# --- Firmware / hardware blobs (non-free-firmware; Bookworm names) ---
+# (Ubuntu-style "linux-firmware" / "sof-firmware" / "firmware-mediatek" are not Bookworm packages.)
+firmware-linux
+firmware-linux-free
+firmware-linux-nonfree
+firmware-misc-nonfree
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-b43-installer
+firmware-amd-graphics
+# --- GPU userspace (open drivers) ---
+mesa-vulkan-drivers
+mesa-va-drivers
+# intel-media-va-driver: amd64-only — appended in mkrootfs.sh
+# nvidia-driver, nvidia-kernel-dkms: optional LOPSI_INCLUDE_NVIDIA=1 on amd64
+# --- Audio (SOF critical on modern laptops; Bookworm: firmware-sof-signed) ---
+firmware-sof-signed
+alsa-firmware-loaders
+alsa-utils
+pipewire
+wireplumber
+# --- CPU microcode: intel/amd appended in mkrootfs.sh for amd64 only ---
+# --- Detection / plug-and-play ---
+pciutils
+usbutils
+hwdata
+dmidecode
+# --- Filesystems (removable / dual-boot disks) ---
+ntfs-3g
+exfat-fuse
+exfatprogs
+dosfstools

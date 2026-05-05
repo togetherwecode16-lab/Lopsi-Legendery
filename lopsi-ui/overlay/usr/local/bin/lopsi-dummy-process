@@ -1,0 +1,117 @@
+#!/bin/sh
+set -eu
+
+PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+STATE_DIR="/var/lib/lopsi"
+LOG_DIR="/debug/logs/managment-logs"
+LOG_FILE="${LOG_DIR}/dummy-process.log"
+
+log() {
+	mkdir -p "$LOG_DIR" "$STATE_DIR" 2>/dev/null || true
+	printf "%s %s\n" "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >>"$LOG_FILE" 2>/dev/null || true
+}
+
+usage() {
+	echo "usage: lopsi-dummy-process start [id]|stop [id]|status [id]"
+	echo "  id defaults to main; multiple workers use different ids (e.g. worker2)."
+}
+
+id_default() {
+	echo "${1:-main}"
+}
+
+paths_for_id() {
+	_id="$1"
+	if [ "$_id" = "main" ]; then
+		CFG="${STATE_DIR}/dummy-process.conf"
+		PID="${STATE_DIR}/dummy-process.pid"
+	else
+		CFG="${STATE_DIR}/dummy-process.${_id}.conf"
+		PID="${STATE_DIR}/dummy-process.${_id}.pid"
+	fi
+	export CFG PID _id
+}
+
+start_cmd() {
+	_id="$(id_default "${1:-}")"
+	paths_for_id "$_id"
+	echo "Lopsi Dummy Process Config (instance $_id)"
+	echo "------------------------------------------"
+	printf "Simulate active progress? (y/n) [y]: "
+	read -r active || true
+	active="${active:-y}"
+	case "$active" in
+	[Yy]*) active_progress=true ;;
+	*) active_progress=false ;;
+	esac
+
+	printf "RAM usage in MB [64]: "
+	read -r ram || true
+	ram="${ram:-64}"
+	case "$ram" in
+	''|*[!0-9]*) ram=64 ;;
+	esac
+
+	printf "CPU load percent 1-100 [35]: "
+	read -r cpu || true
+	cpu="${cpu:-35}"
+	case "$cpu" in
+	''|*[!0-9]*) cpu=35 ;;
+	esac
+	if [ "$cpu" -lt 1 ]; then cpu=1; fi
+	if [ "$cpu" -gt 100 ]; then cpu=100; fi
+
+	mkdir -p "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true
+	cat >"$CFG" <<EOF
+{
+  "active_progress": ${active_progress},
+  "ram_mb": ${ram},
+  "cpu_percent": ${cpu}
+}
+EOF
+
+	if [ -f "$PID" ] && kill -0 "$(cat "$PID" 2>/dev/null)" 2>/dev/null; then
+		echo "Dummy process ($_id) already running (pid $(cat "$PID"))."
+		exit 0
+	fi
+
+	LOPSI_DUMMY_INSTANCE="$_id" nohup /usr/local/bin/lopsi-dummy-worker >/dev/null 2>&1 &
+	echo $! >"$PID"
+	log "Started lopsi-dummy-worker instance=$_id pid=$!"
+	echo "Started dummy process $_id (pid $!)."
+}
+
+stop_cmd() {
+	_id="$(id_default "${1:-}")"
+	paths_for_id "$_id"
+	if [ ! -f "$PID" ]; then
+		echo "No running dummy process ($_id)."
+		exit 0
+	fi
+	p="$(cat "$PID" 2>/dev/null || true)"
+	if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+		kill "$p" 2>/dev/null || true
+		log "Stopped lopsi-dummy-worker instance=$_id pid=$p"
+	fi
+	rm -f "$PID"
+	echo "Stopped $_id."
+}
+
+status_cmd() {
+	_id="$(id_default "${1:-}")"
+	paths_for_id "$_id"
+	if [ -f "$PID" ] && kill -0 "$(cat "$PID" 2>/dev/null)" 2>/dev/null; then
+		echo "running ($_id pid $(cat "$PID"))"
+	else
+		echo "stopped ($_id)"
+	fi
+}
+
+cmd="${1:-start}"
+shift || true
+case "$cmd" in
+start) start_cmd "${1:-}" ;;
+stop) stop_cmd "${1:-}" ;;
+status) status_cmd "${1:-}" ;;
+*) usage; exit 2 ;;
+esac

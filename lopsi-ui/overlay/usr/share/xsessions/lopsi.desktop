@@ -1,0 +1,7 @@
+[Desktop Entry]
+Version=1.0
+Name=Lopsi
+Comment=Lopsi Legendery Desktop (Openbox or XWM + Tk)
+Exec=/etc/X11/Xsession
+Type=Application
+X-LightDM-DesktopName=Lopsi

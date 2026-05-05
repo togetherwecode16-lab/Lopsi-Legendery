@@ -1,0 +1,67 @@
+#!/bin/sh
+# Lopsi: append boot story to /debug/logs/bootlogs/YYYY-MM-DD_HH-MM-SS.log
+set -e
+STATE_DIR=/run/lopsi
+LOG_DIR=/debug/logs/bootlogs
+STATE="$STATE_DIR/bootlog.path"
+
+boot_uptime_s() {
+	awk -F. '{ print $1 }' /proc/uptime 2>/dev/null || echo 0
+}
+
+ts_iso() { date '+%Y-%m-%d %H:%M:%S'; }
+
+ensure_state_dir() { mkdir -p "$STATE_DIR" "$LOG_DIR"; }
+
+# File name template: (TIME) (DATE) -> YYYY-MM-DD_HH-MM-SS.log
+init_log() {
+	ensure_state_dir
+	if [ -f "$STATE" ] && [ -f "$(cat "$STATE" 2>/dev/null)" ]; then
+		return 0
+	fi
+	NAME=$(date '+%Y-%m-%d_%H-%M-%S').log
+	LOG="$LOG_DIR/$NAME"
+	{
+		printf '%s  LOG started — session opened (boot uptime: %ss)\n' "$(ts_iso)" "$(boot_uptime_s)"
+		printf '%s  Disk initialized (root filesystem available)\n' "$(ts_iso)"
+	} >"$LOG"
+	echo "$LOG" >"$STATE"
+	# lopsi user can append final stage (desktop) from the graphical session
+	if getent passwd lopsi >/dev/null 2>&1; then
+		chown root:lopsi "$LOG" 2>/dev/null || true
+		chmod 664 "$LOG" 2>/dev/null || true
+	fi
+}
+
+log_line() {
+	ensure_state_dir
+	if [ ! -f "$STATE" ] || [ ! -f "$(cat "$STATE" 2>/dev/null)" ]; then
+		init_log
+	fi
+	LOG=$(cat "$STATE")
+	printf '%s  %s\n' "$(ts_iso)" "$*" >>"$LOG"
+}
+
+log_stage() {
+	_n=$1
+	case "$_n" in
+		1) _text='Reached Boot Stage 1/5: Kernel Loaded' ;;
+		2) _text='Reached Boot Stage 2/5: Lopsi Services Loaded' ;;
+		3) _text='Reached Boot Stage 3/5: SYSTEMD Services Loaded' ;;
+		4) _text='Reached Boot Stage 4/5: Debian terminal ready' ;;
+		5) _text='Reached Boot Stage 5/5: Desktop Loaded and Booted!' ;;
+		*) _text="Reached Boot Stage: $_n";;
+	esac
+	log_line "$_text"
+}
+
+case "${1:-}" in
+	init) init_log ;;
+	stage|st)
+		shift
+		[ -z "${1:-}" ] && exit 0
+		log_stage "$1"
+		;;
+	*) ;;
+esac
+exit 0

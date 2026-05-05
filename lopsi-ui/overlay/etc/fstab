@@ -1,0 +1,2 @@
+# Root must match: mkimage.sh sets ext4 label lopsiroot
+LABEL=lopsiroot	/	ext4	errors=remount-ro	0	1

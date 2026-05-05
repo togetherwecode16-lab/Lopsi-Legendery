@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Lopsi log prune every 30 minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=30min
+Unit=lopsi-log-prune.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=Prune Lopsi logs older than 3 hours
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lopsi-log-prune

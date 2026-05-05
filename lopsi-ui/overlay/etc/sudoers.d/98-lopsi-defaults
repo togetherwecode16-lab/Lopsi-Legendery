@@ -1,0 +1,3 @@
+# GNU sudo (Debian image): OOBE runs under startx without a login TTY.
+# Host visudo (e.g. sudo-rs) may not parse this line; the guest's visudo is authoritative.
+Defaults:lopsi !requiretty

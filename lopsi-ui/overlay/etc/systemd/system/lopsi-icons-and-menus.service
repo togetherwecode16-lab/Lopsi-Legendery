@@ -1,0 +1,11 @@
+[Unit]
+Description=Lopsi icons/menus placeholder (WM-level chrome needs a real compositor; see lopsi-icons-menus-stub.sh)
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/lopsi/lopsi-icons-menus-stub.sh
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

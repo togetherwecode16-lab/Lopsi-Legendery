@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Drive su(1) from a terminal (xterm) after GUI collected username + one-time password file."""
+from __future__ import annotations
+
+import os
+import sys
+
+try:
+    import pexpect
+except ImportError:
+    print("python3-pexpect is required", file=sys.stderr)
+    sys.exit(127)
+
+
+def main() -> None:
+    if len(sys.argv) != 3:
+        print("usage: lopsi-terminal-login USER PWFILE", file=sys.stderr)
+        sys.exit(2)
+    user, pwfile = sys.argv[1], sys.argv[2]
+    # First bytes on the tty: empty+cursor reads as “still loading”; this line counts as progress text.
+    sys.stdout.write("\x1b[36mLoading shell…\x1b[0m\r\n")
+    sys.stdout.flush()
+    try:
+        with open(pwfile, encoding="utf-8", errors="replace") as f:
+            pw = f.read().rstrip("\n")
+    except OSError as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)
+    finally:
+        try:
+            os.unlink(pwfile)
+        except OSError:
+            pass
+
+    child = pexpect.spawn("/bin/su", ["-", user], encoding="utf-8", timeout=25)
+    try:
+        i = child.expect([r"(?i).*password:\s*", pexpect.EOF], timeout=15)
+        if i != 0:
+            print("su did not ask for a password (already root or su error).", file=sys.stderr)
+            sys.exit(1)
+        child.sendline(pw)
+        j = child.expect(
+            [
+                r"(?i).authentication failure",
+                r"(?i)su:\s+.*authentication",
+                pexpect.TIMEOUT,
+            ],
+            timeout=8,
+        )
+        if j in (0, 1):
+            print("Login failed (wrong password?).", file=sys.stderr)
+            try:
+                child.close(force=True)
+            except Exception:
+                pass
+            sys.exit(1)
+    except pexpect.exceptions.EOF:
+        print("su exited unexpectedly.", file=sys.stderr)
+        sys.exit(1)
+    except pexpect.exceptions.TIMEOUT:
+        pass
+
+    # Login succeeded; remove the initial loading line from row 1 without disturbing the shell cursor.
+    sys.stdout.write("\x1b\x37\x1b[1;1H\x1b[2K\x1b\x38")
+    sys.stdout.flush()
+
+    child.interact()
+    try:
+        child.close()
+    except Exception:
+        pass
+    sys.exit(child.exitstatus if child.exitstatus is not None else 0)
+
+
+if __name__ == "__main__":
+    main()

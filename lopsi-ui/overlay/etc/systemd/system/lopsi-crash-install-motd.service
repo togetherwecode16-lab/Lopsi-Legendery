@@ -1,0 +1,12 @@
+[Unit]
+Description=Install Lopsi crash recovery MOTD from /ram_restore
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/lib/lopsi/lopsi-crash-install-motd.sh
+
+[Install]
+WantedBy=multi-user.target

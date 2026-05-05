@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+LOG_ROOT="/debug/logs"
+mkdir -p "$LOG_ROOT" "$LOG_ROOT/managment-logs" 2>/dev/null || true
+
+# Delete any log file older than 3 hours.
+find "$LOG_ROOT" -type f -mmin +180 -delete 2>/dev/null || true

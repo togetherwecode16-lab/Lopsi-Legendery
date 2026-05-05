@@ -1,0 +1,11 @@
+#!/bin/sh
+# Sourced between 50_* (startup chosen) and 99_* (exec $STARTUP).
+# OOBE runs inside Tk (/usr/local/bin/lopsi-session), not here.
+
+if ! [ -f /var/lib/lopsi/setup-complete ]; then
+	_UID="$(id -u)"
+	export HOME="$(getent passwd "${_UID}" | cut -d: -f6)"
+	export USER="$(getent passwd "${_UID}" | cut -d: -f1)"
+	export USERNAME="$USER"
+	export LOGNAME="$USER"
+fi

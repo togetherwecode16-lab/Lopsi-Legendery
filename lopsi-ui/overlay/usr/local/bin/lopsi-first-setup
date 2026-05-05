@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Interactive first-boot wizard (TTY / X). Uses dialog(1); invokes sudo /usr/local/sbin/lopsi-apply-oobe
+set -euo pipefail
+export TEXTDOMAIN=POSIX
+
+LOPSI_OOBE_BACKTITLE="${LOPSI_OOBE_BACKTITLE:- Lopsi Legendery OS — first-run setup }"
+
+MARK=/var/lib/lopsi/setup-complete
+RECOVERY=""
+[[ "${1:-}" = "--recovery" ]] && RECOVERY=1
+
+if [[ -z "$RECOVERY" && -f "$MARK" ]]; then
+	exit 0
+fi
+
+if ! command -v dialog >/dev/null 2>&1; then
+	echo "Install 'dialog' (package: dialog) or run passwd manually." >&2
+	exit 1
+fi
+
+if [[ -n "$RECOVERY" ]]; then
+	sudo /usr/local/sbin/lopsi-apply-oobe --reset-marker || exit 1
+fi
+
+while true; do
+	LOGIN="$(dialog --stdout \
+		--ascii-lines \
+		--backtitle "${LOPSI_OOBE_BACKTITLE}" \
+		--title " Account " \
+		--inputbox "Login username (letters, digits, hyphen):" 10 60 "lopsi")" || continue
+	PASS1="$(dialog --stdout \
+		--ascii-lines \
+		--backtitle "${LOPSI_OOBE_BACKTITLE}" \
+		--title " Password " \
+		--insecure --passwordbox "Password for \"$LOGIN\":" 9 55)" || continue
+	PASS2="$(dialog --stdout \
+		--ascii-lines \
+		--backtitle "${LOPSI_OOBE_BACKTITLE}" \
+		--title " Confirm " \
+		--insecure --passwordbox "Confirm password:" 9 55)" || continue
+	GECOS="$(dialog --stdout \
+		--ascii-lines \
+		--backtitle "${LOPSI_OOBE_BACKTITLE}" \
+		--title " Display name " \
+		--inputbox "Your name (optional):" 9 55 "Lopsi user")" || continue
+	RP1="$(dialog --stdout \
+		--ascii-lines \
+		--backtitle "${LOPSI_OOBE_BACKTITLE}" \
+		--title " root " \
+		--insecure --passwordbox "Choose root password:" 9 55)" || continue
+	RP2="$(dialog --stdout \
+		--ascii-lines \
+		--backtitle "${LOPSI_OOBE_BACKTITLE}" \
+		--title " root confirm " \
+		--insecure --passwordbox "Confirm root password:" 9 55)" || continue
+
+	if [[ "${PASS1}" != "${PASS2}" ]]; then
+		dialog --ascii-lines --backtitle "${LOPSI_OOBE_BACKTITLE}" --title " Error " --msgbox "Login passwords did not match. Try again." 8 50
+		continue
+	fi
+	if [[ "${RP1}" != "${RP2}" ]]; then
+		dialog --ascii-lines --backtitle "${LOPSI_OOBE_BACKTITLE}" --title " Error " --msgbox "Root passwords did not match. Try again." 8 50
+		continue
+	fi
+
+	{
+		printf '%s\n' "$LOGIN"
+		printf '%s\n' "$PASS1"
+		printf '%s\n' "$PASS2"
+		printf '%s\n' "$GECOS"
+		printf '%s\n' "$RP1"
+		printf '%s\n' "$RP2"
+	} | sudo /usr/local/sbin/lopsi-apply-oobe
+
+	dialog --ascii-lines --backtitle "${LOPSI_OOBE_BACKTITLE}" --title " Done " --msgbox "Setup complete. Continuing to graphical session..." 8 45
+	clear
+	exit 0
+done

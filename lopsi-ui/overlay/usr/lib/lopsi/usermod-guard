@@ -1,0 +1,32 @@
+#!/bin/bash
+# Lopsi: block password lock only. Real binary: /usr/lib/lopsi/usermod.bin (installed by customize-chroot).
+set -euo pipefail
+REAL="/usr/lib/lopsi/usermod.bin"
+if [[ ! -x "$REAL" ]]; then
+	echo "usermod: missing $REAL — image customize-chroot did not install usermod guard" >&2
+	exit 127
+fi
+
+endopts=0
+for a in "$@"; do
+	if [[ "$endopts" -eq 1 ]]; then
+		continue
+	fi
+	case "$a" in
+	--) endopts=1 ; continue ;;
+	--lock)
+		echo "usermod: password lock (--lock / -L) is disabled on this system." >&2
+		exit 1
+		;;
+	esac
+	if [[ "$a" == -* && "$a" != --* ]]; then
+		rest="${a#-}"
+		# Uppercase L is lock; lowercase -l is --login (rename) and must stay allowed.
+		if [[ "$rest" == *L* ]]; then
+			echo "usermod: password lock (-L) is disabled on this system." >&2
+			exit 1
+		fi
+	fi
+done
+
+exec "$REAL" "$@"

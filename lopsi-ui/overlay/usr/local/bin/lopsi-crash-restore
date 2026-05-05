@@ -1,0 +1,34 @@
+#!/bin/sh
+# Best-effort: start commands listed in /ram_restore/restore.list (one per line), skip culprit if set.
+set -eu
+RR=/ram_restore
+LIST="$RR/restore.list"
+CUL="$RR/culprit_exe"
+if [ ! -f "$LIST" ]; then
+	echo "No $LIST — nothing to restore." >&2
+	exit 0
+fi
+bad=""
+if [ -f "$CUL" ]; then
+	bad="$(cat "$CUL" 2>/dev/null | tr -d '\r\n' || true)"
+fi
+while IFS= read -r line || [ -n "$line" ]; do
+	case "$line" in
+	''|'#'*) continue ;;
+	esac
+	base="${line##*/}"
+	if [ -n "$bad" ] && [ "$base" = "$bad" ]; then
+		echo "skip culprit: $line"
+		continue
+	fi
+	if [ -x "$line" ] 2>/dev/null; then
+		echo "start: $line"
+		nohup "$line" >/dev/null 2>&1 &
+	elif command -v "$line" >/dev/null 2>&1; then
+		echo "start: $line"
+		nohup "$line" >/dev/null 2>&1 &
+	else
+		echo "skip missing: $line" >&2
+	fi
+done <"$LIST"
+echo "done."

@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+import json
+import os
+import time
+
+STATE_DIR = "/var/lib/lopsi"
+LOG_DIR = "/debug/logs/managment-logs"
+_INSTANCE = (os.environ.get("LOPSI_DUMMY_INSTANCE") or "main").strip() or "main"
+if _INSTANCE == "main":
+    CFG = os.path.join(STATE_DIR, "dummy-process.conf")
+    STATE = os.path.join(STATE_DIR, "dummy-process.state")
+    LOG_FILE = os.path.join(LOG_DIR, "dummy-process.log")
+else:
+    CFG = os.path.join(STATE_DIR, f"dummy-process.{_INSTANCE}.conf")
+    STATE = os.path.join(STATE_DIR, f"dummy-process.{_INSTANCE}.state")
+    LOG_FILE = os.path.join(LOG_DIR, f"dummy-process.{_INSTANCE}.log")
+
+
+def log(msg: str) -> None:
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}\n")
+    except OSError:
+        pass
+
+
+def load_cfg() -> dict:
+    d = {"active_progress": True, "ram_mb": 64, "cpu_percent": 35}
+    try:
+        with open(CFG, encoding="utf-8") as f:
+            j = json.load(f)
+        d["active_progress"] = bool(j.get("active_progress", True))
+        d["ram_mb"] = max(1, int(j.get("ram_mb", 64)))
+        d["cpu_percent"] = max(1, min(100, int(j.get("cpu_percent", 35))))
+    except Exception:
+        pass
+    return d
+
+
+def write_state(paused: bool, cfg: dict) -> None:
+    # If process-manager marked us paused on disk, keep that until it clears (SIGSTOP blocks writes anyway).
+    try:
+        if os.path.exists(STATE):
+            with open(STATE, encoding="utf-8") as f:
+                old = json.load(f)
+            if isinstance(old, dict) and old.get("paused"):
+                paused = True
+    except Exception:
+        pass
+    battery = max(1, min(95, int(cfg["cpu_percent"] * 0.7)))
+    perf = max(1, min(95, int(cfg["cpu_percent"] * 0.5)))
+    obj = {
+        "paused": paused,
+        "active_progress": bool(cfg["active_progress"]),
+        "ram_mb": int(cfg["ram_mb"]),
+        "cpu_percent": int(cfg["cpu_percent"]),
+        "battery_save_pct": battery,
+        "performance_boost_pct": perf,
+    }
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(STATE, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+    except OSError:
+        pass
+
+
+def main() -> None:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    cfg = load_cfg()
+    # Allocate RAM as configured.
+    mem = bytearray(cfg["ram_mb"] * 1024 * 1024)
+    _ = mem[0] if mem else 0
+    write_state(paused=False, cfg=cfg)
+    log(f"Started process: dummy worker active (instance={_INSTANCE})")
+
+    while True:
+        cfg = load_cfg()
+        write_state(paused=False, cfg=cfg)
+        # Crude CPU burner ratio.
+        on = max(0.01, min(0.95, cfg["cpu_percent"] / 100.0))
+        t0 = time.time()
+        while time.time() - t0 < on * 0.2:
+            # Busy work
+            _ = sum((i * i) % 97 for i in range(800))
+        time.sleep((1.0 - on) * 0.2)
+
+
+if __name__ == "__main__":
+    main()
